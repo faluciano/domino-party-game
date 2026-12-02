@@ -643,7 +643,7 @@ function BoardDisplay({
 // ─── Game Screen ────────────────────────────────────────────────────────────
 
 const GameScreen = () => {
-  const { state, dispatch, serverUrl, serverError } = useGameHost<
+  const { state, dispatch, serverUrl, serverError, wsError } = useGameHost<
     GameState,
     GameAction
   >();
@@ -653,12 +653,22 @@ const GameScreen = () => {
   // Bots and lobby seating: whoever owns the runtime does these.
   useHostDuties(state, dispatch);
 
-  if (serverError) {
+  // Either server failing leaves phones unable to play: without the web
+  // server they cannot load the controller, and without the game socket they
+  // load it but never connect. Say so instead of showing a join QR code.
+  if (serverError || wsError) {
     return (
       <View style={styles.container}>
-        <Text style={styles.errorText}>
-          Server Error: {serverError.message}
-        </Text>
+        {serverError && (
+          <Text style={styles.errorText}>
+            Web server error: {serverError.message}
+          </Text>
+        )}
+        {wsError && (
+          <Text style={styles.errorText}>
+            Game server error: {wsError.message}
+          </Text>
+        )}
       </View>
     );
   }
