@@ -363,10 +363,9 @@ function PlayingScreen({
 
   const myHand = state.myHand;
 
-  // If we're in the playing phase but don't have tiles yet, the host state
-  // hasn't been hydrated. Show a brief loading indicator rather than an
-  // empty hand that confuses the player.
-  if (myHand.length === 0 && state.board.length === 0) {
+  // Joined after the deal (or the table was full): there is no seat for this
+  // player until the next game. This used to say "Loading game..." forever.
+  if (state.seats[playerId] === undefined) {
     return (
       <div
         style={{
@@ -377,7 +376,7 @@ function PlayingScreen({
           color: "#888",
         }}
       >
-        Loading game...
+        Game in progress. You'll get a seat when the next game starts.
       </div>
     );
   }
@@ -924,7 +923,7 @@ function Controller({
   // view rather than the whole game and cannot reduce over it. It renders what
   // the host sends — which is the point, since other players' tiles are never
   // delivered here.
-  const { state, sendAction, status, playerId, disconnectReason } =
+  const { state, sendAction, status, playerId, disconnectReason, reconnect } =
     useGameClient<DominoClientView, GameAction>({
       initialState: emptyClientView,
       debug: import.meta.env.DEV,
@@ -937,32 +936,27 @@ function Controller({
   const joinError = describeRelayError(disconnectReason);
   if (joinError) return <JoinScreen onJoin={onRejoin} error={joinError} />;
 
-  if (status !== "connected") {
+  // Never joined (or the host forgot us): nothing to show but the connection.
+  if (!playerId) {
     return (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          height: "100dvh",
-          backgroundColor: "#1a1a1a",
-          color: "white",
-          fontFamily: "system-ui, sans-serif",
-        }}
-      >
+      <div style={styles.fullScreen}>
         <h1 style={{ marginBottom: "1rem", fontSize: "1.5rem" }}>Domino</h1>
-        <div
-          style={{
-            fontSize: "0.9rem",
-            color: status === "connecting" ? "#f59e0b" : "#ef4444",
-          }}
-        >
-          {status === "connecting" ? "Connecting..." : `Status: ${status}`}
+        <div style={{ fontSize: "0.9rem", color: "#f59e0b" }}>
+          {status === "connecting" ? "Connecting..." : "Can't reach the game"}
         </div>
+        {status !== "connecting" && (
+          <button onClick={reconnect} style={styles.retryButton}>
+            Try again
+          </button>
+        )}
       </div>
     );
   }
+
+  // A dropped connection keeps the game on screen: the player's seat and hand
+  // are held for them, and a blank "Connecting..." page mid-round reads as
+  // "the game crashed". Taps are paused until the host is back.
+  const offline = status !== "connected";
 
   return (
     <div
@@ -976,26 +970,88 @@ function Controller({
         flexDirection: "column",
       }}
     >
-      {state.phase === "lobby" && (
-        <LobbyScreen
-          state={state}
-          playerId={playerId}
-          sendAction={sendAction}
-        />
+      {offline && (
+        <div role="status" style={styles.offlineBanner}>
+          <span>Connection lost. Reconnecting...</span>
+          <button onClick={reconnect} style={styles.bannerButton}>
+            Retry now
+          </button>
+        </div>
       )}
-      {state.phase === "playing" && (
-        <PlayingScreen
-          state={state}
-          playerId={playerId}
-          sendAction={sendAction}
-        />
-      )}
-      {state.phase === "round_end" && (
-        <RoundEndScreen state={state} sendAction={sendAction} />
-      )}
-      {state.phase === "game_over" && (
-        <GameOverScreen state={state} sendAction={sendAction} />
-      )}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+          opacity: offline ? 0.5 : 1,
+          pointerEvents: offline ? "none" : "auto",
+        }}
+      >
+        {state.phase === "lobby" && (
+          <LobbyScreen
+            state={state}
+            playerId={playerId}
+            sendAction={sendAction}
+          />
+        )}
+        {state.phase === "playing" && (
+          <PlayingScreen
+            state={state}
+            playerId={playerId}
+            sendAction={sendAction}
+          />
+        )}
+        {state.phase === "round_end" && (
+          <RoundEndScreen state={state} sendAction={sendAction} />
+        )}
+        {state.phase === "game_over" && (
+          <GameOverScreen state={state} sendAction={sendAction} />
+        )}
+      </div>
     </div>
   );
 }
+
+const styles = {
+  fullScreen: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "100dvh",
+    backgroundColor: "#1a1a1a",
+    color: "white",
+    fontFamily: "system-ui, sans-serif",
+  },
+  retryButton: {
+    marginTop: "16px",
+    padding: "10px 24px",
+    backgroundColor: "#3b82f6",
+    color: "white",
+    border: "none",
+    borderRadius: "8px",
+    fontWeight: "bold",
+    cursor: "pointer",
+  },
+  offlineBanner: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "12px",
+    padding: "8px 12px",
+    backgroundColor: "#7c2d12",
+    color: "#fed7aa",
+    fontSize: "0.85rem",
+    flexShrink: 0,
+  },
+  bannerButton: {
+    padding: "4px 10px",
+    backgroundColor: "#fed7aa",
+    color: "#7c2d12",
+    border: "none",
+    borderRadius: "6px",
+    fontWeight: "bold",
+    cursor: "pointer",
+  },
+} satisfies Record<string, React.CSSProperties>;
