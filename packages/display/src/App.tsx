@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import QRCode from "react-qr-code";
-import { RelayDisplayHost } from "@couch-kit/display";
+import { RelayDisplayHost, type RelayDisplayStatus } from "@couch-kit/display";
 import {
   gameReducer,
   initialState,
@@ -34,11 +34,14 @@ export default function App() {
   // The relay assigns the code — it is the only party that can tell whether a
   // code is already taken — so it arrives a round trip after connecting.
   const [roomId, setRoomId] = useState<string | null>(null);
+  const [relayStatus, setRelayStatus] =
+    useState<RelayDisplayStatus>("connecting");
   const [display] = useState(
     () =>
       new RelayDisplayHost<GameState, GameAction>({
         url: RELAY_URL,
         onRoomCode: setRoomId,
+        onStatusChange: setRelayStatus,
         reducer: gameReducer,
         initialState,
         // Each phone receives only its own tiles. Without this every hand goes
@@ -66,12 +69,49 @@ export default function App() {
 
   return (
     <div style={styles.container}>
-      {state.phase === "lobby" && (
-        <LobbyView state={state} joinUrl={joinUrl} roomId={roomId} />
+      {relayStatus === "reconnecting" && (
+        <div role="status" style={styles.banner}>
+          Connection to the relay dropped. Getting the room back...
+        </div>
       )}
-      {state.phase === "playing" && <PlayingView state={state} />}
-      {state.phase === "round_end" && <RoundEndView state={state} />}
-      {state.phase === "game_over" && <GameOverView state={state} />}
+      {relayStatus === "closed" ? (
+        <RoomClosedView />
+      ) : (
+        <>
+          {state.phase === "lobby" && (
+            <LobbyView state={state} joinUrl={joinUrl} roomId={roomId} />
+          )}
+          {state.phase === "playing" && <PlayingView state={state} />}
+          {state.phase === "round_end" && <RoundEndView state={state} />}
+          {state.phase === "game_over" && <GameOverView state={state} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─── Room Closed ────────────────────────────────────────────────────────────
+
+/**
+ * The relay connection is gone for good, and the room with it: phones cannot
+ * reach this game any more. Without this the board just froze.
+ */
+function RoomClosedView() {
+  return (
+    <div style={styles.centered}>
+      <div style={{ fontSize: 36, fontWeight: "bold", marginBottom: 12 }}>
+        This room has closed
+      </div>
+      <div style={{ fontSize: 18, color: "#888", marginBottom: 32 }}>
+        The connection to the relay was lost. Open a new room and have everyone
+        scan the new code.
+      </div>
+      <button
+        onClick={() => window.location.reload()}
+        style={styles.newRoomButton}
+      >
+        Open a new room
+      </button>
     </div>
   );
 }
@@ -572,6 +612,26 @@ const styles = {
     borderColor: "#22c55e",
     alignSelf: "center",
     flexShrink: 0,
+  },
+  banner: {
+    padding: "8px 16px",
+    marginBottom: 8,
+    borderRadius: 8,
+    backgroundColor: "#7c2d12",
+    color: "#fed7aa",
+    fontSize: 16,
+    textAlign: "center",
+    flexShrink: 0,
+  },
+  newRoomButton: {
+    padding: "14px 40px",
+    backgroundColor: "#22c55e",
+    color: "white",
+    border: "none",
+    borderRadius: 12,
+    fontSize: 20,
+    fontWeight: "bold",
+    cursor: "pointer",
   },
   centered: {
     flex: 1,
