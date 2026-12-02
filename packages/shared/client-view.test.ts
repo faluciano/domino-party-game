@@ -7,6 +7,7 @@ import {
   generateAllTiles,
   type GameState,
 } from "./index";
+import { join } from "./test-helpers";
 
 /**
  * The guarantee behind server-side projection: a player's device must never
@@ -17,10 +18,7 @@ import {
 
 /** A started 4-handed game: one human, three bots, tiles dealt. */
 function startedGame(): GameState {
-  let state = gameReducer(initialState, {
-    type: "PLAYER_JOINED",
-    payload: { id: "p1", name: "Alice" },
-  });
+  let state = join(initialState, "p1", "Alice");
   state = gameReducer(state, {
     type: "CHOOSE_TEAM",
     payload: { team: "a" },
@@ -37,10 +35,7 @@ describe("dealing", () => {
     const forged = generateAllTiles();
     const state = gameReducer(
       gameReducer(
-        gameReducer(initialState, {
-          type: "PLAYER_JOINED",
-          payload: { id: "p1", name: "Alice" },
-        }),
+        join(initialState, "p1", "Alice"),
         { type: "CHOOSE_TEAM", payload: { team: "a" }, playerId: "p1" },
       ),
       {

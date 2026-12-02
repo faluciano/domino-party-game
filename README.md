@@ -18,7 +18,7 @@ A Dominican-style dominoes party game built with [`@couch-kit`](https://github.c
 - **Subsequent rounds**: Winner of the previous round leads
 - **Turns**: Clockwise. Play a tile matching either open end of the chain, or pass if unable
 - **Domino**: When a player empties their hand, their team scores the total pips remaining in the opponents' hands
-- **Tranque (Blocked)**: When no player can play, the team with fewer remaining pips wins and scores the difference
+- **Tranque (Blocked)**: When no player can play, the team with fewer remaining pips wins and scores the difference. A tie scores nothing, and the same player leads again
 - **Game winner**: First team to reach 200 points
 
 ## Project Structure
@@ -165,7 +165,7 @@ Players can choose their team in the lobby. When the game starts, any empty seat
 
 ## Bot Behavior
 
-Bots use a simple strategy: on their turn, they play the first valid tile in their hand. If no tile can be played, they pass. Bot turns execute automatically on the host with a short delay (~600ms).
+Bots play their heaviest legal tile (a double wins a tie), since the pips left in hand are what the other team scores. When a tile fits either end, they leave open the number they hold most of. With nothing to play, they pass. The strategy is `chooseBotMove` in `packages/shared`; whichever host owns the game (the TV app or the browser display) runs it after a short delay (~600ms).
 
 ## Development
 
@@ -228,18 +228,19 @@ The game uses a Redux-like shared reducer pattern:
 
 **Actions:**
 
-| Action               | Description                                                               |
-| -------------------- | ------------------------------------------------------------------------- |
-| `PLAYER_JOINED`      | Auto-dispatched when a phone connects                                     |
-| `PLAYER_LEFT`        | Auto-dispatched when a phone disconnects                                  |
-| `PLAYER_RECONNECTED` | Auto-dispatched when a player refreshes and reconnects (state preserved)  |
-| `PLAYER_REMOVED`     | Auto-dispatched when a disconnected player times out (default: 5 minutes) |
-| `CHOOSE_TEAM`        | Player switches team in the lobby                                         |
-| `START_GAME`         | Start the game (fills bots, deals tiles)                                  |
-| `PLAY_TILE`          | Play a tile on the left or right end of the board                         |
-| `PASS`               | Pass turn (only valid when no tiles can be played)                        |
-| `NEW_ROUND`          | Start the next round after a round ends                                   |
-| `RESET_GAME`         | Return to lobby                                                           |
+| Action        | Description                                                                 |
+| ------------- | --------------------------------------------------------------------------- |
+| `CHOOSE_TEAM` | Player switches team in the lobby                                           |
+| `START_GAME`  | Start the game (seats everyone, fills bots, deals tiles)                    |
+| `PLAY_TILE`   | Play a tile on the left or right end of the board                           |
+| `PASS`        | Pass turn (only valid when no tiles can be played)                          |
+| `NEW_ROUND`   | Start the next round after a round ends                                     |
+| `RESET_GAME`  | Return to the lobby once the game is over                                   |
+| `SYNC_LOBBY`  | Dispatched by the host: puts new players on a team, frees departed seats    |
+
+Joins, leaves, reconnects and timeouts are couch-kit's own `__PLAYER_*__`
+actions, handled before the game reducer runs. The host stamps every player
+action with the sender's `playerId`, so a phone cannot act for someone else.
 
 The reducer runs on both the TV (host) and web controller (client), keeping state synchronized. The host is authoritative -- it runs bot turns and broadcasts state updates to all clients.
 

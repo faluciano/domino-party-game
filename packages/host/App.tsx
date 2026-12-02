@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useState, useMemo } from "react";
 import {
   View,
   Text,
@@ -22,9 +22,8 @@ import {
   getDisplayName,
   getTeam,
   isBot,
-  getPlayableTiles,
-  canPlayTile,
 } from "@my-game/shared";
+import { useHostDuties } from "./src/use-host-duties";
 
 // ─── Pip Dot Positions ───────────────────────────────────────────────────────
 // Standard domino half-tile pip layouts. Positions are fractions of half-cell size.
@@ -647,69 +646,11 @@ const GameScreen = () => {
     GameState,
     GameAction
   >();
-  const botTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clientUrl = serverUrl ? `${serverUrl}/index.html` : null;
 
-  // ── Bot turn logic ──────────────────────────────────────────────────────
-  useEffect(() => {
-    if (state.phase !== "playing" || !state.currentTurn) return;
-    if (!isBot(state, state.currentTurn)) return;
-
-    // Clear any existing timer
-    if (botTimerRef.current) {
-      clearTimeout(botTimerRef.current);
-    }
-
-    const botId = state.currentTurn;
-    const botHand = state.hands[botId];
-    if (!botHand) return;
-
-    botTimerRef.current = setTimeout(() => {
-      const playable = getPlayableTiles(botHand, state.boardEnds);
-
-      if (playable.length > 0) {
-        // Round 1, first tile: must play the double-six (la mula)
-        let tile = playable[0];
-        if (!state.boardEnds && state.roundNumber === 1) {
-          const mula = botHand.find((t) => t.id === "6-6");
-          if (mula) tile = mula;
-        }
-
-        const playability = canPlayTile(tile, state.boardEnds);
-
-        let end: "left" | "right";
-        if (!state.boardEnds) {
-          end = "left";
-        } else if (playability.left && !playability.right) {
-          end = "left";
-        } else if (!playability.left && playability.right) {
-          end = "right";
-        } else {
-          // Both ends work, pick left
-          end = "left";
-        }
-
-        dispatch({
-          type: "PLAY_TILE",
-          payload: { tileId: tile.id, end },
-          playerId: botId,
-        });
-      } else {
-        // Bot must pass
-        dispatch({
-          type: "PASS",
-          playerId: botId,
-        });
-      }
-    }, 600);
-
-    return () => {
-      if (botTimerRef.current) {
-        clearTimeout(botTimerRef.current);
-      }
-    };
-  }, [state.currentTurn, state.phase]);
+  // Bots and lobby seating: whoever owns the runtime does these.
+  useHostDuties(state, dispatch);
 
   if (serverError) {
     return (
@@ -1007,13 +948,19 @@ const GameScreen = () => {
           <Text
             style={{
               fontSize: 20,
-              color: result.winner === "a" ? "#f59e0b" : "#3b82f6",
+              color:
+                result.winner === null
+                  ? "#aaa"
+                  : result.winner === "a"
+                    ? "#f59e0b"
+                    : "#3b82f6",
               fontWeight: "bold",
               marginBottom: 8,
             }}
           >
-            Team {result.winner.toUpperCase()} wins +{result.pointsAwarded}{" "}
-            points
+            {result.winner === null
+              ? "Tied on pips: no points this round"
+              : `Team ${result.winner.toUpperCase()} wins +${result.pointsAwarded} points`}
           </Text>
 
           <Text style={{ fontSize: 16, color: "#888", marginBottom: 32 }}>
