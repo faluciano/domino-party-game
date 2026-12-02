@@ -26,7 +26,8 @@ export interface Bot {
 // ─── Round Result ───────────────────────────────────────────────────────────
 
 export interface RoundResult {
-  winner: "a" | "b";
+  /** `null` when a tranque ends with both teams on the same pip count. */
+  winner: "a" | "b" | null;
   reason: "domino" | "tranque";
   pointsAwarded: number;
   pipCounts: { a: number; b: number };
@@ -80,16 +81,15 @@ export interface GameState extends IGameState {
 
 // ─── Actions ────────────────────────────────────────────────────────────────
 
+// Joins and leaves are couch-kit's own `__PLAYER_*__` actions, handled before
+// this reducer runs. The game used to define its own PLAYER_JOINED/PLAYER_LEFT
+// too, but nothing dispatched them, and as ordinary action types any phone
+// could send them: adding made-up players or marking real ones disconnected.
+//
+// Every action a phone sends is stamped with the sender's `playerId` by the
+// host, overwriting whatever the phone put there, so `playerId` is trusted.
+
 export type GameAction =
-  | {
-      type: "PLAYER_JOINED";
-      payload: {
-        id: string;
-        name?: string;
-        avatar?: string;
-      };
-    }
-  | { type: "PLAYER_LEFT"; payload: { playerId: string } }
   | { type: "CHOOSE_TEAM"; payload: { team: "a" | "b" }; playerId?: string }
   | {
       type: "START_GAME";
@@ -101,8 +101,14 @@ export type GameAction =
       playerId?: string;
     }
   | { type: "PASS"; playerId?: string }
-  | { type: "NEW_ROUND" }
-  | { type: "RESET_GAME" };
+  | { type: "NEW_ROUND"; playerId?: string }
+  | { type: "RESET_GAME"; playerId?: string }
+  /**
+   * Seats lobby players who have no team yet and drops departed ones. The
+   * host dispatches it when {@link lobbyNeedsSync} says so, because joins
+   * never reach this reducer. Idempotent, so a phone sending it does no harm.
+   */
+  | { type: "SYNC_LOBBY"; playerId?: string };
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -164,6 +170,21 @@ export function getPlayableTiles(
     const { left, right } = canPlayTile(tile, boardEnds);
     return left || right;
   });
+}
+
+/**
+ * The tiles a player may legally play right now: those matching an open end,
+ * narrowed to the double-six when it must open the first round.
+ */
+export function getLegalTiles(
+  hand: DominoTile[],
+  state: Pick<GameState, "boardEnds" | "roundNumber">,
+): DominoTile[] {
+  const playable = getPlayableTiles(hand, state.boardEnds);
+  if (!state.boardEnds && state.roundNumber === 1) {
+    return playable.filter((t) => t.id === "6-6");
+  }
+  return playable;
 }
 
 /** Get which team a player/bot belongs to. */
@@ -234,11 +255,10 @@ function assignSeatAndTeam(state: GameState, playerId: string): GameState {
     team = "b";
   }
 
-  // Don't exceed 2 humans per team
-  if (team === "a" && humansInA >= PLAYERS_PER_TEAM) {
-    team = "b";
-  } else if (team === "b" && humansInB >= PLAYERS_PER_TEAM) {
-    team = "a";
+  // Both teams full: the player watches. A third member would have no seat,
+  // and so no hand, once the game starts.
+  if (humansInA >= PLAYERS_PER_TEAM && humansInB >= PLAYERS_PER_TEAM) {
+    return state;
   }
 
   return {
@@ -248,6 +268,48 @@ function assignSeatAndTeam(state: GameState, playerId: string): GameState {
       [team]: [...state.teams[team], playerId],
     },
   };
+}
+
+/**
+ * The lobby as it should be: every team member still in the game, and every
+ * connected player on a team while there is room.
+ *
+ * Joins are couch-kit's `__PLAYER_JOINED__`, which this reducer never sees, so
+ * the hosts dispatch SYNC_LOBBY to apply this. Without it a player who never
+ * tapped "Join A/B" sat out the game they started, and a player who timed out
+ * kept their seat forever as "Unknown".
+ *
+ * Returns `state` itself when nothing changes.
+ */
+function normalizeLobby(state: GameState): GameState {
+  if (state.phase !== "lobby") return state;
+
+  const stillHere = (id: string) => id in state.players || id in state.bots;
+  let next = state;
+  if (!state.teams.a.every(stillHere) || !state.teams.b.every(stillHere)) {
+    next = {
+      ...state,
+      teams: {
+        a: state.teams.a.filter(stillHere),
+        b: state.teams.b.filter(stillHere),
+      },
+    };
+  }
+
+  for (const [id, player] of Object.entries(next.players)) {
+    if (player.connected && getTeam(next, id) === null) {
+      next = assignSeatAndTeam(next, id);
+    }
+  }
+  return next;
+}
+
+/**
+ * Whether the host should dispatch SYNC_LOBBY: someone joined or left the
+ * lobby since the last one.
+ */
+export function lobbyNeedsSync(state: GameState): boolean {
+  return normalizeLobby(state) !== state;
 }
 
 function fillBotsAndAssignSeats(state: GameState): GameState {
@@ -402,7 +464,7 @@ function resolveRoundEnd(
     }
   }
 
-  let winnerTeam: "a" | "b";
+  let winnerTeam: "a" | "b" | null;
   let pointsAwarded: number;
 
   if (reason === "domino") {
@@ -419,8 +481,10 @@ function resolveRoundEnd(
       winnerTeam = "b";
       pointsAwarded = pipCounts.a - pipCounts.b;
     } else {
-      // Exact tie: no points awarded, team A gets nominal "win" for round ordering
-      winnerTeam = "a";
+      // Exact tie: nobody wins and nobody scores. This used to be a nominal
+      // Team A win, which the screens announced as "Team A wins +0" and which
+      // handed Team A the next lead.
+      winnerTeam = null;
       pointsAwarded = 0;
     }
   }
@@ -443,9 +507,12 @@ function resolveRoundEnd(
 
   // For tranque with no specific winnerId, find the player on winning team
   // with the lowest individual pip count to be the round starter
-  let roundStarterId: string;
+  let roundStarterId: string | null;
   if (winnerId) {
     roundStarterId = winnerId;
+  } else if (winnerTeam === null) {
+    // Tied tranque: whoever led this round leads again.
+    roundStarterId = state.roundStarter;
   } else {
     // Tranque: find the player on the winning team with lowest pips
     let bestId = state.teams[winnerTeam][0];
@@ -481,62 +548,8 @@ export const gameReducer = (
   action: GameAction,
 ): GameState => {
   switch (action.type) {
-    // ── Player Management ───────────────────────────────────────────────
-
-    case "PLAYER_JOINED": {
-      const { id, name, avatar } = action.payload;
-
-      // Don't add duplicates (same player ID already in state)
-      if (state.players[id]) {
-        return {
-          ...state,
-          players: {
-            ...state.players,
-            [id]: { ...state.players[id], connected: true },
-          },
-        };
-      }
-
-      // ── New Player ───────────────────────────────────────────────────
-      // Max 4 humans
-      const humanCount = Object.values(state.players).filter(
-        (p) => p.connected,
-      ).length;
-      if (humanCount >= TOTAL_PLAYERS) return state;
-
-      const player: IPlayer = {
-        id,
-        name: name || `Player ${Object.keys(state.players).length + 1}`,
-        avatar,
-        isHost: Object.keys(state.players).length === 0,
-        connected: true,
-      };
-
-      let newState: GameState = {
-        ...state,
-        players: { ...state.players, [id]: player },
-      };
-
-      // Auto-assign to a team if in lobby
-      if (state.phase === "lobby") {
-        newState = assignSeatAndTeam(newState, id);
-      }
-
-      return newState;
-    }
-
-    case "PLAYER_LEFT": {
-      const { playerId } = action.payload;
-      const player = state.players[playerId];
-      if (!player) return state;
-      return {
-        ...state,
-        players: {
-          ...state.players,
-          [playerId]: { ...player, connected: false },
-        },
-      };
-    }
+    case "SYNC_LOBBY":
+      return normalizeLobby(state);
 
     // ── Lobby Actions ───────────────────────────────────────────────────
 
@@ -573,8 +586,9 @@ export const gameReducer = (
       ).length;
       if (connectedHumans === 0) return state;
 
-      // Fill empty seats with bots and assign seats
-      let newState = fillBotsAndAssignSeats(state);
+      // Seat anyone the lobby has not caught up with, then fill empty seats
+      // with bots.
+      let newState = fillBotsAndAssignSeats(normalizeLobby(state));
 
       // Deal tiles
       newState = dealTiles(newState);
@@ -594,7 +608,11 @@ export const gameReducer = (
       };
 
       const firstPlayer = findFirstPlayer(newState);
-      newState = { ...newState, currentTurn: firstPlayer };
+      newState = {
+        ...newState,
+        currentTurn: firstPlayer,
+        roundStarter: firstPlayer,
+      };
 
       return newState;
     }
@@ -737,12 +755,20 @@ export const gameReducer = (
       };
 
       const firstPlayer = findFirstPlayer(newState);
-      newState = { ...newState, currentTurn: firstPlayer };
+      newState = {
+        ...newState,
+        currentTurn: firstPlayer,
+        roundStarter: firstPlayer,
+      };
 
       return newState;
     }
 
     case "RESET_GAME": {
+      // Only a finished game goes back to the lobby. Any phone can send this,
+      // and mid-game it would throw away everyone's round.
+      if (state.phase !== "game_over") return state;
+
       // Preserve connected players, reset everything else
       const resetPlayers: Record<string, IPlayer> = {};
       for (const [id, player] of Object.entries(state.players)) {
@@ -768,6 +794,54 @@ export const gameReducer = (
       return state;
   }
 };
+
+// ─── Bots ─────────────────────────────────────────────────────────────────
+
+/**
+ * A bot's move for the current turn, or `null` when it is not that bot's turn.
+ *
+ * Dumps its heaviest tile first — the pips left in hand are what the other
+ * team scores — preferring a double on a tie, since doubles fit only one
+ * number and get stuck. When the tile fits either end, it leaves open the
+ * number it holds most of, so it can follow up.
+ */
+export function chooseBotMove(
+  state: GameState,
+  botId: string,
+): Extract<GameAction, { type: "PLAY_TILE" } | { type: "PASS" }> | null {
+  if (state.phase !== "playing" || state.currentTurn !== botId) return null;
+  const hand = state.hands[botId];
+  if (!hand) return null;
+
+  const legal = getLegalTiles(hand, state);
+  if (legal.length === 0) return { type: "PASS", playerId: botId };
+
+  const weight = (t: DominoTile) =>
+    (t.left + t.right) * 2 + (t.left === t.right ? 1 : 0);
+  const tile = legal.reduce((best, t) => (weight(t) > weight(best) ? t : best));
+
+  const fits = canPlayTile(tile, state.boardEnds);
+  let end: "left" | "right" = fits.left ? "left" : "right";
+  if (state.boardEnds && fits.left && fits.right) {
+    const rest = hand.filter((t) => t.id !== tile.id);
+    const holding = (n: number) =>
+      rest.filter((t) => t.left === n || t.right === n).length;
+    // The number a tile leaves open is its other half.
+    const exposed = (connect: number) =>
+      tile.left === connect ? tile.right : tile.left;
+    end =
+      holding(exposed(state.boardEnds.right)) >
+      holding(exposed(state.boardEnds.left))
+        ? "right"
+        : "left";
+  }
+
+  return {
+    type: "PLAY_TILE",
+    payload: { tileId: tile.id, end },
+    playerId: botId,
+  };
+}
 
 // ─── Client View ───────────────────────────────────────────────────
 // What one player is allowed to receive.

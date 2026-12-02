@@ -18,7 +18,7 @@ import {
   type GameState,
 } from "@my-game/shared";
 import { BoardDisplay } from "./components/BoardDisplay";
-import { useBotTurns } from "./use-bot-turns";
+import { useHostDuties } from "./use-host-duties";
 
 const RELAY_URL =
   import.meta.env.VITE_RELAY_URL ??
@@ -51,8 +51,8 @@ export default function App() {
 
   const state = useSyncExternalStore(display.subscribe, display.getState);
 
-  // The display owns the runtime, so it drives the bot seats.
-  useBotTurns(state, display.dispatch);
+  // The display owns the runtime, so it drives the bot seats and the lobby.
+  useHostDuties(state, display.dispatch);
 
   // No QR until there is a code to encode; a link to the wrong room is worse
   // than a moment without one.
@@ -349,12 +349,19 @@ function RoundEndView({ state }: { state: GameState }) {
       <div
         style={{
           fontSize: 20,
-          color: result.winner === "a" ? TEAM_A_COLOR : TEAM_B_COLOR,
+          color:
+            result.winner === null
+              ? "#aaa"
+              : result.winner === "a"
+                ? TEAM_A_COLOR
+                : TEAM_B_COLOR,
           fontWeight: "bold",
           marginBottom: 8,
         }}
       >
-        Team {result.winner.toUpperCase()} wins +{result.pointsAwarded} points
+        {result.winner === null
+          ? "Tied on pips: no points this round"
+          : `Team ${result.winner.toUpperCase()} wins +${result.pointsAwarded} points`}
       </div>
 
       <div style={{ fontSize: 16, color: "#888", marginBottom: 32 }}>

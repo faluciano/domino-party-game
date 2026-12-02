@@ -11,7 +11,7 @@ import {
   GameAction,
   DominoTile,
   canPlayTile,
-  getPlayableTiles,
+  getLegalTiles,
   getTeam,
   getDisplayName,
   isBot,
@@ -387,12 +387,7 @@ function PlayingScreen({
     );
   }
   const isMyTurn = state.currentTurn === playerId;
-  let playableTiles = isMyTurn ? getPlayableTiles(myHand, state.boardEnds) : [];
-
-  // Round 1, first tile: only the double-six (la mula) is playable
-  if (isMyTurn && !state.boardEnds && state.roundNumber === 1) {
-    playableTiles = playableTiles.filter((t) => t.id === "6-6");
-  }
+  const playableTiles = isMyTurn ? getLegalTiles(myHand, state) : [];
 
   const playableIds = new Set(playableTiles.map((t) => t.id));
   const mustPass = isMyTurn && playableTiles.length === 0;
@@ -761,7 +756,9 @@ function RoundEndScreen({
           }}
         >
           <span style={{ color: "#888" }}>
-            Team {result.winner.toUpperCase()} wins round
+            {result.winner === null
+              ? "Tied on pips"
+              : `Team ${result.winner.toUpperCase()} wins round`}
           </span>
           <span style={{ color: "#22c55e", fontWeight: "bold" }}>
             +{result.pointsAwarded} pts
