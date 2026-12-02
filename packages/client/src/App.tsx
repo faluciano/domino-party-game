@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import {
   useGameClient,
-  createRelayTransport,
+  createAutoTransport,
   useRelayRoom,
   describeRelayError,
+  type AutoTransport,
 } from "@couch-kit/client";
 import {
   emptyClientView,
@@ -19,25 +20,19 @@ import {
 } from "@my-game/shared";
 import { JoinScreen } from "./JoinScreen";
 
-// ─── Relay ──────────────────────────────────────────────────────────────────
-// Play is cross-network through the shared relay, addressed by room code:
-// `?room=CODE` (what the display's QR links to) or typed on the join screen.
-// `&relay=wss://...` overrides the endpoint.
+// ─── Transport ──────────────────────────────────────────────────────────────
+// One build serves both ways to play. Bundled into the TV app, the page is
+// served over http from a LAN address and talks to the TV directly. Hosted,
+// it joins the browser display through the relay by room code: `?room=CODE`
+// (what the display's QR links to) or typed on the join screen.
+//
+// The relay comes from build config only. It used to be overridable with
+// `?relay=`, but a relay named in a link is one anyone can name, and the phone
+// would hand its session secret to it.
 
-const DEFAULT_RELAY_URL =
+const RELAY_URL =
   import.meta.env.VITE_RELAY_URL ??
   "wss://couch-kit-relay.faluciano.workers.dev";
-
-function readRelayUrl(): string {
-  try {
-    return (
-      new URLSearchParams(window.location.search).get("relay") ??
-      DEFAULT_RELAY_URL
-    );
-  } catch {
-    return DEFAULT_RELAY_URL;
-  }
-}
 
 // ─── Tile Component ─────────────────────────────────────────────────────────
 
@@ -899,51 +894,48 @@ function GameOverScreen({
 
 export default function App() {
   const { roomId, setRoomId } = useRelayRoom();
+  const transport = useMemo(
+    () => createAutoTransport({ relayUrl: RELAY_URL, roomId }),
+    [roomId],
+  );
 
-  // The client is only mounted once a room exists. Rendering the join screen
-  // while `useGameClient` runs is not enough — with no relay transport it falls
-  // back to the LAN socket and retries a host that cannot exist on a hosted
-  // controller, and those retries overwrite the status shown here.
-  if (!roomId) return <JoinScreen onJoin={setRoomId} />;
+  // The client is only mounted once there is something to connect to. A hosted
+  // controller with no room has no LAN host to fall back to, and retrying one
+  // that cannot exist would overwrite the status shown here.
+  if (transport.kind === "none") return <JoinScreen onJoin={setRoomId} />;
 
-  return <Controller key={roomId} roomId={roomId} onRejoin={setRoomId} />;
+  return (
+    <Controller
+      key={transport.connectionKey}
+      transport={transport}
+      onRejoin={setRoomId}
+    />
+  );
 }
 
 function Controller({
-  roomId,
+  transport,
   onRejoin,
 }: {
-  readonly roomId: string;
+  readonly transport: Exclude<AutoTransport, { kind: "none" }>;
   readonly onRejoin: (code: string) => void;
 }) {
-  const url = useMemo(() => readRelayUrl(), []);
   // No reducer: the host projects state per player, so this client holds a
   // view rather than the whole game and cannot reduce over it. It renders what
   // the host sends — which is the point, since other players' tiles are never
   // delivered here.
-  const {
-    state,
-    sendAction: rawSendAction,
-    status,
-    playerId,
-    disconnectReason,
-  } = useGameClient<DominoClientView, GameAction>({
-    initialState: emptyClientView,
-    debug: true,
-    createTransport: createRelayTransport({ url, roomId }),
-  });
+  const { state, sendAction, status, playerId, disconnectReason } =
+    useGameClient<DominoClientView, GameAction>({
+      initialState: emptyClientView,
+      debug: import.meta.env.DEV,
+      createTransport: transport.createTransport,
+      connectionKey: transport.connectionKey,
+    });
 
   // A terminal relay failure (wrong or expired code, full room) is worth
   // explaining; an ordinary drop is retried and needs no screen.
   const joinError = describeRelayError(disconnectReason);
   if (joinError) return <JoinScreen onJoin={onRejoin} error={joinError} />;
-
-  // Wrap sendAction to always inject playerId into actions.
-  // @couch-kit does NOT inject the sender's ID into actions,
-  // so the reducer would see playerId as undefined and reject the action.
-  const sendAction = (action: GameAction) => {
-    rawSendAction({ ...action, playerId: playerId ?? undefined } as GameAction);
-  };
 
   if (status !== "connected") {
     return (

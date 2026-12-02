@@ -16,6 +16,7 @@ import manifest from "./src/www-manifest.json";
 import {
   gameReducer,
   initialState,
+  createClientView,
   GameState,
   GameAction,
   BoardTile,
@@ -1108,6 +1109,10 @@ export default function App() {
       config={{
         reducer: gameReducer,
         initialState,
+        // Each phone receives only its own tiles, as from the browser display.
+        // Without this every hand went to every phone, and the controller,
+        // which reads the projected `myHand`, had no hand to show.
+        project: createClientView,
         staticDir,
         debug: true,
       }}
