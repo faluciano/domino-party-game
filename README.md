@@ -26,9 +26,10 @@ A Dominican-style dominoes party game built with [`@couch-kit`](https://github.c
 ```
 domino-party-game/
 ├── packages/
-│   ├── shared/          # Game logic, types, reducer (runs on both host and client)
-│   ├── host/            # Android TV React Native app (Expo)
-│   └── client/          # Phone web controller (Vite + React)
+│   ├── shared/          # Game logic, types, reducer, bot strategy, per-player view
+│   ├── host/            # Android TV React Native app (Expo): owns the game on a LAN
+│   ├── display/         # Browser display (Vite + React): owns the game via the relay
+│   └── client/          # Phone web controller (Vite + React), used by both
 ├── package.json         # Root workspace configuration
 └── README.md
 ```
@@ -194,7 +195,8 @@ For iterating on the client without rebuilding the Android app each time:
 
 ```bash
 bun run build            # Typecheck + build client + bundle into host
-bun run typecheck        # Typecheck shared and client packages
+bun run typecheck        # Typecheck shared, client, display and host
+bun run test             # Game rules, bots and per-player projection (bun test)
 bun install              # Install all dependencies
 bun run dev:client       # Start client Vite dev server
 bun run build:client     # Build client for production
@@ -242,7 +244,17 @@ Joins, leaves, reconnects and timeouts are couch-kit's own `__PLAYER_*__`
 actions, handled before the game reducer runs. The host stamps every player
 action with the sender's `playerId`, so a phone cannot act for someone else.
 
-The reducer runs on both the TV (host) and web controller (client), keeping state synchronized. The host is authoritative -- it runs bot turns and broadcasts state updates to all clients.
+The reducer runs only where the game lives: the TV app or the browser display.
+That host is authoritative. It plays the bot seats, seats players who join the
+lobby, and sends each phone a per-player view (`createClientView`): the public
+table plus that player's own tiles and everyone's tile counts. Other players'
+tiles never reach a phone, so the controller has no reducer and renders what it
+receives.
+
+The same controller build works for both hosts. With a room code (`?room=` or
+typed) it joins through the relay; served over http from a LAN address (the TV
+app's bundled copy) it connects straight to the TV; otherwise it asks for a
+code. The relay URL comes from `VITE_RELAY_URL` at build time.
 
 Player identity is stable across reconnections — if a player refreshes their browser, they automatically get their same hand, seat, and team back. Session recovery is handled by `@couch-kit` internally.
 
