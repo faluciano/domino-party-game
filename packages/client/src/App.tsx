@@ -5,6 +5,7 @@ import {
   useRelayRoom,
   useDebugPanel,
   describeRelayError,
+  normalizeRoomCode,
   type AutoTransport,
 } from "@couch-kit/client";
 import { DebugOverlay } from "@couch-kit/devtools";
@@ -951,10 +952,35 @@ function Controller({
     client.sendAction(action);
   };
 
-  // A terminal relay failure (wrong or expired code, full room) is worth
-  // explaining; an ordinary drop is retried and needs no screen.
-  const joinError = describeRelayError(disconnectReason);
-  if (joinError) return <JoinScreen onJoin={onRejoin} error={joinError} />;
+  // A terminal relay failure (wrong or expired code, full room) returns to the
+  // code entry screen so the player can fix or re-enter it. Submitting the same
+  // code again calls reconnect(), because connectionKey wouldn't change.
+  if (transport.kind === "relay") {
+    const joinError = describeRelayError(disconnectReason);
+    if (joinError) {
+      const handleRejoin = (code: string) => {
+        if (normalizeRoomCode(code) === transport.roomId) {
+          reconnect();
+        } else {
+          onRejoin(code);
+        }
+      };
+      return <JoinScreen onJoin={handleRejoin} error={joinError} />;
+    }
+  } else if (disconnectReason === "ROOM_FULL") {
+    // TV/LAN host refused the join because the game reached maxPlayers.
+    return (
+      <div style={styles.fullScreen}>
+        <h1 style={{ marginBottom: "1rem", fontSize: "1.5rem" }}>Domino</h1>
+        <div style={{ fontSize: "0.9rem", color: "#fca5a5" }}>
+          This game is full.
+        </div>
+        <button onClick={reconnect} style={styles.retryButton}>
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   // Never joined (or the host forgot us): nothing to show but the connection.
   if (!playerId) {
