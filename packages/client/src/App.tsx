@@ -3,9 +3,11 @@ import {
   useGameClient,
   createAutoTransport,
   useRelayRoom,
+  useDebugPanel,
   describeRelayError,
   type AutoTransport,
 } from "@couch-kit/client";
+import { DebugOverlay } from "@couch-kit/devtools";
 import {
   emptyClientView,
   DominoClientView,
@@ -29,6 +31,9 @@ import { JoinScreen } from "./JoinScreen";
 // The relay comes from build config only. It used to be overridable with
 // `?relay=`, but a relay named in a link is one anyone can name, and the phone
 // would hand its session secret to it.
+
+/** Protocol logging and the couch-kit debug overlay, in dev builds only. */
+const SHOW_DEBUG = import.meta.env.DEV;
 
 const RELAY_URL =
   import.meta.env.VITE_RELAY_URL ??
@@ -923,13 +928,28 @@ function Controller({
   // view rather than the whole game and cannot reduce over it. It renders what
   // the host sends — which is the point, since other players' tiles are never
   // delivered here.
-  const { state, sendAction, status, playerId, disconnectReason, reconnect } =
-    useGameClient<DominoClientView, GameAction>({
-      initialState: emptyClientView,
-      debug: import.meta.env.DEV,
-      createTransport: transport.createTransport,
-      connectionKey: transport.connectionKey,
-    });
+  // Opening the game in a second tab hands it this player's session; this tab
+  // stops receiving state, and finds out when the host refuses its next
+  // action. Joining again (reconnect) takes the session back.
+  const [takenOver, setTakenOver] = useState(false);
+
+  const client = useGameClient<DominoClientView, GameAction>({
+    initialState: emptyClientView,
+    debug: SHOW_DEBUG,
+    createTransport: transport.createTransport,
+    connectionKey: transport.connectionKey,
+    onConnect: () => setTakenOver(false),
+    onError: (error) => {
+      if (error.code === "NOT_JOINED") setTakenOver(true);
+    },
+  });
+  const { state, status, playerId, disconnectReason, reconnect } = client;
+
+  const debugPanel = useDebugPanel({ ...client, enabled: SHOW_DEBUG });
+  const sendAction = (action: GameAction) => {
+    if (SHOW_DEBUG) debugPanel.logAction(action);
+    client.sendAction(action);
+  };
 
   // A terminal relay failure (wrong or expired code, full room) is worth
   // explaining; an ordinary drop is retried and needs no screen.
@@ -957,6 +977,7 @@ function Controller({
   // are held for them, and a blank "Connecting..." page mid-round reads as
   // "the game crashed". Taps are paused until the host is back.
   const offline = status !== "connected";
+  const paused = offline || takenOver;
 
   return (
     <div
@@ -970,6 +991,17 @@ function Controller({
         flexDirection: "column",
       }}
     >
+      {SHOW_DEBUG && (
+        <DebugOverlay data={debugPanel} defaultCollapsed position="top-right" />
+      )}
+      {takenOver && !offline && (
+        <div role="status" style={styles.offlineBanner}>
+          <span>This game is open in another tab.</span>
+          <button onClick={reconnect} style={styles.bannerButton}>
+            Play here
+          </button>
+        </div>
+      )}
       {offline && (
         <div role="status" style={styles.offlineBanner}>
           <span>Connection lost. Reconnecting...</span>
@@ -984,8 +1016,8 @@ function Controller({
           minHeight: 0,
           display: "flex",
           flexDirection: "column",
-          opacity: offline ? 0.5 : 1,
-          pointerEvents: offline ? "none" : "auto",
+          opacity: paused ? 0.5 : 1,
+          pointerEvents: paused ? "none" : "auto",
         }}
       >
         {state.phase === "lobby" && (
