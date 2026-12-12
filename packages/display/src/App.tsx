@@ -1,16 +1,20 @@
 // ─── Domino Browser Display ─────────────────────────────────────────────────
 // Web port of the Android TV host (packages/host/App.tsx). Owns the game
-// runtime via RelayDisplayHost and renders the shared "god view": lobby with a
+// runtime via useRelayDisplayHost and renders the shared "god view": lobby with a
 // join QR, the spiral board while playing, and the round-end / game-over
 // summaries. Phones join from any network with the room code.
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState } from "react";
 import QRCode from "react-qr-code";
-import { RelayDisplayHost, type RelayDisplayStatus } from "@couch-kit/display";
+import {
+  useRelayDisplayHost,
+  type RelayDisplayHostOptions,
+} from "@couch-kit/display/react";
 import {
   gameReducer,
   initialState,
   createClientView,
+  canJoin,
   getDisplayName,
   getTeam,
   isBot,
@@ -30,56 +34,69 @@ const CONTROLLER_URL = import.meta.env.VITE_CONTROLLER_URL ?? "";
 const TEAM_A_COLOR = "#f59e0b";
 const TEAM_B_COLOR = "#3b82f6";
 
+/**
+ * Module-level so the hook sees the same object every render and never pushes
+ * a config update to the runtime.
+ */
+const DISPLAY_OPTIONS: RelayDisplayHostOptions<GameState, GameAction> = {
+  url: RELAY_URL,
+  reducer: gameReducer,
+  initialState,
+  // Each phone receives only its own tiles. Without this every hand goes to
+  // every player and hiding them is left to the client.
+  project: createClientView,
+  // New phones join the lobby only, and only while a seat is free; returning
+  // players always get back in.
+  canJoin,
+};
+
 export default function App() {
-  // The relay assigns the code — it is the only party that can tell whether a
-  // code is already taken — so it arrives a round trip after connecting.
-  const [roomId, setRoomId] = useState<string | null>(null);
-  const [relayStatus, setRelayStatus] =
-    useState<RelayDisplayStatus>("connecting");
-  const [display] = useState(
-    () =>
-      new RelayDisplayHost<GameState, GameAction>({
-        url: RELAY_URL,
-        onRoomCode: setRoomId,
-        onStatusChange: setRelayStatus,
-        reducer: gameReducer,
-        initialState,
-        // Each phone receives only its own tiles. Without this every hand goes
-        // to every player and hiding them is left to the client.
-        project: createClientView,
-      }),
+  // Opening a new room remounts the display, which stops the old relay
+  // connection and starts a fresh room with a fresh game.
+  const [roomGeneration, setRoomGeneration] = useState(0);
+  return (
+    <Display
+      key={roomGeneration}
+      onNewRoom={() => setRoomGeneration((n) => n + 1)}
+    />
   );
+}
 
-  useEffect(() => () => display.stop(), [display]);
-
-  const state = useSyncExternalStore(display.subscribe, display.getState);
+function Display({ onNewRoom }: { onNewRoom: () => void }) {
+  // The hook owns the RelayDisplayHost: created in an effect and stopped on
+  // unmount, so StrictMode's double mount doesn't leak a socket or a room. The
+  // relay assigns the code, a round trip after connecting.
+  const { state, dispatch, roomCode, status } = useRelayDisplayHost<
+    GameState,
+    GameAction
+  >(DISPLAY_OPTIONS);
 
   // The display owns the runtime, so it drives the bot seats and the lobby.
-  useHostDuties(state, display.dispatch);
+  useHostDuties(state, dispatch);
 
   // No QR until there is a code to encode; a link to the wrong room is worse
   // than a moment without one.
   const joinUrl = useMemo(
     () =>
-      CONTROLLER_URL && roomId
-        ? `${CONTROLLER_URL}${CONTROLLER_URL.includes("?") ? "&" : "?"}room=${roomId}`
+      CONTROLLER_URL && roomCode
+        ? `${CONTROLLER_URL}${CONTROLLER_URL.includes("?") ? "&" : "?"}room=${roomCode}`
         : null,
-    [roomId],
+    [roomCode],
   );
 
   return (
     <div style={styles.container}>
-      {relayStatus === "reconnecting" && (
+      {status === "reconnecting" && (
         <div role="status" style={styles.banner}>
           Connection to the relay dropped. Getting the room back...
         </div>
       )}
-      {relayStatus === "closed" ? (
-        <RoomClosedView />
+      {status === "closed" ? (
+        <RoomClosedView onNewRoom={onNewRoom} />
       ) : (
         <>
           {state.phase === "lobby" && (
-            <LobbyView state={state} joinUrl={joinUrl} roomId={roomId} />
+            <LobbyView state={state} joinUrl={joinUrl} roomId={roomCode} />
           )}
           {state.phase === "playing" && <PlayingView state={state} />}
           {state.phase === "round_end" && <RoundEndView state={state} />}
@@ -96,7 +113,7 @@ export default function App() {
  * The relay connection is gone for good, and the room with it: phones cannot
  * reach this game any more. Without this the board just froze.
  */
-function RoomClosedView() {
+function RoomClosedView({ onNewRoom }: { onNewRoom: () => void }) {
   return (
     <div style={styles.centered}>
       <div style={{ fontSize: 36, fontWeight: "bold", marginBottom: 12 }}>
@@ -106,10 +123,7 @@ function RoomClosedView() {
         The connection to the relay was lost. Open a new room and have everyone
         scan the new code.
       </div>
-      <button
-        onClick={() => window.location.reload()}
-        style={styles.newRoomButton}
-      >
+      <button onClick={onNewRoom} style={styles.newRoomButton}>
         Open a new room
       </button>
     </div>

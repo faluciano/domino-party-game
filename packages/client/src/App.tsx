@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   useGameClient,
   createAutoTransport,
@@ -20,6 +20,7 @@ import {
   getDisplayName,
   isBot,
   calculatePipCount,
+  describeJoinRefusal,
 } from "@my-game/shared";
 import { JoinScreen } from "./JoinScreen";
 
@@ -933,6 +934,10 @@ function Controller({
   // stops receiving state, and finds out when the host refuses its next
   // action. Joining again (reconnect) takes the session back.
   const [takenOver, setTakenOver] = useState(false);
+  // The host refused this player (a game already running, a full table) or
+  // removed them. Shown instead of the game until they choose to try again.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const disconnectRef = useRef<() => void>(() => {});
 
   const client = useGameClient<DominoClientView, GameAction>({
     initialState: emptyClientView,
@@ -942,15 +947,43 @@ function Controller({
     onConnect: () => setTakenOver(false),
     onError: (error) => {
       if (error.code === "NOT_JOINED") setTakenOver(true);
+      const message = describeJoinRefusal(error);
+      if (message) {
+        setRefusal(message);
+        // Without this the client would reconnect and knock on the same door
+        // (or, after a kick, quietly rejoin).
+        disconnectRef.current();
+      }
     },
   });
   const { state, status, playerId, disconnectReason, reconnect } = client;
+  disconnectRef.current = client.disconnect;
 
   const debugPanel = useDebugPanel({ ...client, enabled: SHOW_DEBUG });
   const sendAction = (action: GameAction) => {
     if (SHOW_DEBUG) debugPanel.logAction(action);
     client.sendAction(action);
   };
+
+  if (refusal) {
+    return (
+      <div style={styles.fullScreen}>
+        <h1 style={{ marginBottom: "1rem", fontSize: "1.5rem" }}>Domino</h1>
+        <div role="alert" style={{ fontSize: "0.9rem", color: "#fca5a5" }}>
+          {refusal}
+        </div>
+        <button
+          onClick={() => {
+            setRefusal(null);
+            reconnect();
+          }}
+          style={styles.retryButton}
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   // A terminal relay failure (wrong or expired code, full room) returns to the
   // code entry screen so the player can fix or re-enter it. Submitting the same
