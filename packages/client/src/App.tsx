@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   useGameClient,
   createAutoTransport,
@@ -6,6 +6,7 @@ import {
   useDebugPanel,
   describeRelayError,
   normalizeRoomCode,
+  ErrorCodes,
   type AutoTransport,
 } from "@couch-kit/client";
 import { DebugOverlay } from "@couch-kit/devtools";
@@ -936,8 +937,10 @@ function Controller({
   const [takenOver, setTakenOver] = useState(false);
   // The host refused this player (a game already running, a full table) or
   // removed them. Shown instead of the game until they choose to try again.
+  // couch-kit already ends the session on these (no auto-reconnect); this
+  // keeps the host's own reason, which `describeRelayError` would replace with
+  // a generic one.
   const [refusal, setRefusal] = useState<string | null>(null);
-  const disconnectRef = useRef<() => void>(() => {});
 
   const client = useGameClient<DominoClientView, GameAction>({
     initialState: emptyClientView,
@@ -946,18 +949,12 @@ function Controller({
     connectionKey: transport.connectionKey,
     onConnect: () => setTakenOver(false),
     onError: (error) => {
-      if (error.code === "NOT_JOINED") setTakenOver(true);
+      if (error.code === ErrorCodes.NOT_JOINED) setTakenOver(true);
       const message = describeJoinRefusal(error);
-      if (message) {
-        setRefusal(message);
-        // Without this the client would reconnect and knock on the same door
-        // (or, after a kick, quietly rejoin).
-        disconnectRef.current();
-      }
+      if (message) setRefusal(message);
     },
   });
   const { state, status, playerId, disconnectReason, reconnect } = client;
-  disconnectRef.current = client.disconnect;
 
   const debugPanel = useDebugPanel({ ...client, enabled: SHOW_DEBUG });
   const sendAction = (action: GameAction) => {
