@@ -882,3 +882,11 @@ export function createClientView(
   }
   return { ...rest, myHand: hands[playerId] ?? [], handCounts };
 }
+
+export {
+  canJoin,
+  describeJoinRefusal,
+  JoinRejections,
+  MAX_HUMAN_PLAYERS,
+  type JoinInfo,
+} from "./admission";

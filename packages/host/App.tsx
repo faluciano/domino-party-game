@@ -17,6 +17,7 @@ import {
   gameReducer,
   initialState,
   createClientView,
+  canJoin,
   GameState,
   GameAction,
   BoardTile,
@@ -1123,6 +1124,9 @@ export default function App() {
         // Without this every hand went to every phone, and the controller,
         // which reads the projected `myHand`, had no hand to show.
         project: createClientView,
+        // New phones join the lobby only, and only while a seat is free;
+        // returning players always get back in.
+        canJoin,
         staticDir,
         debug: true,
       }}
